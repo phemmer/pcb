@@ -5,6 +5,7 @@
 //! designer and is never written by sync.
 
 use anyhow::{Context, Result, bail};
+use pcb_sch::kicad_identity::uuid_for_path;
 use pcb_sch::{AttributeValue, InstanceKind, Schematic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ pub struct FootprintView {
     pub fields: Vec<(String, String)>,
     /// The net of each pad number. A pad missing here has no net.
     pub pads: BTreeMap<String, PadNet>,
+    /// The KIID path a new footprint is created with, where the schematic gives the symbol one.
+    pub kiid_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,6 +81,7 @@ const NOT_FIELDS: &[&str] = &[
 pub fn get(schematic: &Schematic, layout_dir: &Path) -> Result<View> {
     let mut view = View::default();
     let mut modules: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
+    let symbol_paths = super::kiid::symbol_paths(layout_dir)?;
 
     for (instance_ref, instance) in &schematic.instances {
         let path = instance_ref.instance_path.join(".");
@@ -135,6 +139,8 @@ pub fn get(schematic: &Schematic, layout_dir: &Path) -> Result<View> {
                     *value = layout_relative(value, schematic, layout_dir);
                 }
 
+                let kiid_path = symbol_paths.get(&uuid_for_path(&path)).cloned();
+
                 view.footprints.insert(
                     path,
                     FootprintView {
@@ -148,6 +154,7 @@ pub fn get(schematic: &Schematic, layout_dir: &Path) -> Result<View> {
                         flags,
                         fields: all,
                         pads: BTreeMap::new(),
+                        kiid_path,
                     },
                 );
             }

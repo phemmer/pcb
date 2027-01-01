@@ -1235,7 +1235,9 @@ pub fn instantiate(
             out.push_str(&text);
         }
         out.extend(filters.map(raw));
-        out.push_str(&format!("(path \"{}\")", footprint_kiid_path(path)));
+        let kiid_path = view.kiid_path.clone();
+        let kiid_path = kiid_path.unwrap_or_else(|| footprint_kiid_path(path));
+        out.push_str(&format!("(path \"{kiid_path}\")"));
     };
     for item in &items[2..] {
         let Some(list) = item.as_list() else { continue };

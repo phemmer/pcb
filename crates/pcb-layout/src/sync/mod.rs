@@ -20,6 +20,7 @@ mod footprint;
 mod fragment;
 mod geometry;
 mod hierplace;
+mod kiid;
 mod nets;
 mod plan;
 mod render;
