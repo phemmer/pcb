@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use pcb_sch::kicad_identity::{footprint_kiid_path, uuid_for_path};
+use pcb_sch::kicad_identity::{footprint_kiid_path, footprint_kiid_path_names, uuid_for_path};
 use pcb_sch::{AttributeValue, Instance, InstanceKind, Schematic};
 use pcb_sexpr::Node;
 use pcb_sexpr::board::{FootprintInfo, extract_keyed_footprints, footprint_name_from_fpid};
@@ -199,7 +199,7 @@ pub(crate) fn match_board_footprints<'a, 'p>(
         let board_path = match fp.properties.get("Path").filter(|s| !s.is_empty()) {
             Some(path) => {
                 let expected_kiid = expected_kiid_path(path);
-                if fp.path == expected_kiid {
+                if footprint_kiid_path_names(&fp.path, path) {
                     BoardFootprintPath::Managed(path.clone())
                 } else {
                     BoardFootprintPath::Unmanaged {

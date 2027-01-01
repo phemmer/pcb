@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result, bail};
 use pcb_kicad::KiCadCliBuilder;
-use pcb_sch::kicad_identity::{footprint_kiid_path, uuid_for_path};
+use pcb_sch::kicad_identity::{footprint_kiid_path_names, uuid_for_path};
 use pcb_sexpr::edit::{Edit, apply};
 use pcb_sexpr::{Arena, Node, Span};
 use std::collections::BTreeMap;
@@ -703,7 +703,7 @@ pub fn align(view: &View, board: &Board<'_>) -> Alignment {
                 }
             }
         };
-        if footprint.kiid_path != footprint_kiid_path(path) {
+        if !footprint_kiid_path_names(&footprint.kiid_path, path) {
             if named {
                 alignment.unexpected.push((index, path.to_string()));
             }
