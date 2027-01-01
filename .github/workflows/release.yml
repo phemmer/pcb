@@ -1,0 +1,51 @@
+# Publishes this fork's pcbc build under the asset names the upstream releases use, so that
+# anything consuming it moves between the two by changing only the URL it downloads from.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  release:
+    # Pinned rather than ubuntu-latest: the binary links against the runner's glibc, and the
+    # label now resolves to an image whose glibc is newer than the consumers of this build carry.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build pcbc
+        run: cargo build --locked --profile dist --target "$TARGET" -p pcbc --bin pcbc
+
+      # The set of files, their names, and the checksum format are upstream's.
+      - name: Assemble the release assets
+        run: |
+          set -eux
+          mkdir assets
+          cp "target/$TARGET/dist/pcbc" "assets/pcbc-$TARGET"
+          zstd -q -3 "assets/pcbc-$TARGET" -o "assets/pcbc-$TARGET.zst"
+          git archive --format=tar --output=stdlib.tar HEAD:lib/std
+          zstd -q -3 stdlib.tar -o assets/stdlib.tar.zst
+          cd assets
+          sha256sum "pcbc-$TARGET" > "pcbc-$TARGET.sha256"
+          sha256sum stdlib.tar.zst > stdlib.tar.zst.sha256
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            Built from this fork for the x86_64-unknown-linux-gnu target only.
+
+            The asset names match the upstream releases, so a download URL differs from an
+            upstream one only in the owner and the tag.
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$NOTES" assets/*
