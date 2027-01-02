@@ -1,5 +1,8 @@
 # Publishes this fork's pcbc build under the asset names the upstream releases use, so that
 # anything consuming it moves between the two by changing only the URL it downloads from.
+#
+# Cut a release with an annotated tag whose message says what the build is: that message becomes the
+# release notes.
 
 name: release
 
@@ -43,9 +46,4 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: |
-            Built from this fork for the x86_64-unknown-linux-gnu target only.
-
-            The asset names match the upstream releases, so a download URL differs from an
-            upstream one only in the owner and the tag.
-        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$NOTES" assets/*
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-from-tag assets/*
