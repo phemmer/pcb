@@ -314,12 +314,13 @@ fn apply_moved_paths(
 fn repair_net_names(
     text: &mut String,
     schematic: &Schematic,
+    kicad_net_names: &BTreeMap<String, String>,
     diagnostics_pcb_path: &str,
     diagnostics: &mut pcb_zen_core::Diagnostics,
 ) -> anyhow::Result<()> {
     let arena = pcb_sexpr::Arena::new();
     let board = arena.parse(text).context("Failed to parse PCB file")?;
-    let result = repair_nets::detect_implicit_renames(schematic, board)
+    let result = repair_nets::detect_implicit_renames(schematic, board, kicad_net_names)
         .context("Failed to detect implicit net renames")?;
 
     for orphaned_net in &result.orphaned_layout_nets {
@@ -560,10 +561,18 @@ pub fn generate_layout_in(
             .push(warning(&message, "layout.moved"));
     }
 
+    let kicad_net_names = sync::net_names::kicad_net_names(&layout_dir)?;
+
     // Renames come first, so the sync finds each footprint and net under its new name.
     if pcb_exists {
         apply_moved_paths(&mut board, schematic, &diagnostics_pcb_path, diagnostics)?;
-        repair_net_names(&mut board, schematic, &diagnostics_pcb_path, diagnostics)?;
+        repair_net_names(
+            &mut board,
+            schematic,
+            &kicad_net_names,
+            &diagnostics_pcb_path,
+            diagnostics,
+        )?;
     }
 
     // The board's own settings come before the sync: where KiCad saves a new
@@ -630,7 +639,7 @@ pub fn generate_layout_in(
     }
     let netclass_assignments = board_config
         .as_ref()
-        .map(|config| build_netclass_assignments(schematic, config.netclasses()))
+        .map(|config| build_netclass_assignments(schematic, config.netclasses(), &kicad_net_names))
         .unwrap_or_default();
     patch_project_file(
         &project,
@@ -931,15 +940,18 @@ pub mod utils {
     }
 }
 
+/// Which netclass each net belongs to, keyed by the name KiCad matches a pattern against.
 fn build_netclass_assignments(
     schematic: &Schematic,
     netclasses: &[NetClass],
+    kicad_net_names: &BTreeMap<String, String>,
 ) -> HashMap<String, String> {
     const TOLERANCE: f64 = 0.05; // +/-5%
 
     let mut assignments = HashMap::new();
 
-    for (net_name, net) in &schematic.nets {
+    for (netlist_name, net) in &schematic.nets {
+        let net_name = kicad_net_names.get(netlist_name).unwrap_or(netlist_name);
         let diff_impedance = net
             .properties
             .get("differential_impedance")

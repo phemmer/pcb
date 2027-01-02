@@ -42,7 +42,7 @@ use log::info;
 use pcb_sch::Schematic;
 use pcb_sexpr::Node;
 use pcb_sexpr::board::{is_net_name, is_zone_net_name, net_name_str};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A port is a stable identifier for a connection point: (component_path, pad_name)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -63,11 +63,15 @@ pub struct ImplicitRenameResult {
     pub orphaned_layout_nets: HashSet<String>,
 }
 
-/// Extract port-to-net mapping from the schematic/netlist.
-fn build_netlist_port_to_net(schematic: &Schematic) -> Result<HashMap<Port, String>> {
+/// Extract port-to-net mapping from the schematic/netlist, under each net's name on the board.
+fn build_netlist_port_to_net(
+    schematic: &Schematic,
+    kicad_net_names: &BTreeMap<String, String>,
+) -> Result<HashMap<Port, String>> {
     let mut port_to_net: HashMap<Port, String> = HashMap::new();
 
-    for (net_name, net) in &schematic.nets {
+    for (netlist_name, net) in &schematic.nets {
+        let net_name = kicad_net_names.get(netlist_name).unwrap_or(netlist_name);
         for port_ref in &net.ports {
             let Some(component_ref) = schematic.component_ref_for_port(port_ref) else {
                 bail!("missing component owner for netlist port `{port_ref}`");
@@ -225,10 +229,11 @@ fn build_unique_signature_index(
 pub fn detect_implicit_renames(
     schematic: &Schematic,
     board: &Node<'_>,
+    kicad_net_names: &BTreeMap<String, String>,
 ) -> Result<ImplicitRenameResult> {
     let mut result = ImplicitRenameResult::default();
 
-    let netlist_port_to_net = build_netlist_port_to_net(schematic)?;
+    let netlist_port_to_net = build_netlist_port_to_net(schematic, kicad_net_names)?;
     let layout_port_to_net = build_layout_port_to_net(board);
 
     let netlist_ports: HashSet<Port> = netlist_port_to_net.keys().cloned().collect();
@@ -247,7 +252,11 @@ pub fn detect_implicit_renames(
     let netlist_sig_to_net = build_unique_signature_index(&netlist_sigs);
     let layout_sig_to_net = build_unique_signature_index(&layout_sigs);
 
-    let netlist_nets: HashSet<&str> = schematic.nets.keys().map(|s| s.as_str()).collect();
+    let netlist_nets: HashSet<&str> = schematic
+        .nets
+        .keys()
+        .map(|name| kicad_net_names.get(name).unwrap_or(name).as_str())
+        .collect();
     let layout_nets = extract_layout_net_names(board);
 
     for (sig, netlist_net) in &netlist_sig_to_net {
@@ -395,10 +404,117 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert_eq!(result.renames.len(), 1);
         assert_eq!(result.renames.get("NET_OLD"), Some(&"NET_NEW".to_string()));
+        assert!(result.orphaned_layout_nets.is_empty());
+    }
+
+    /// The board names a net as KiCad does, so that KiCad recognises it.
+    ///
+    /// A net a sheet labels locally is `/Sheet/NAME` to KiCad, and a board naming it `NAME`
+    /// instead is one KiCad cannot match a zone on: it writes the zone back with no net, and
+    /// nothing afterwards can tell which net it held. Renaming here reaches the zone, which the
+    /// sync alone would not: the sync knows a pad's net, and the board's text carries a zone's.
+    #[test]
+    fn a_locally_labelled_net_is_renamed_on_the_board_to_the_name_kicad_gives_it() {
+        let mut schematic = Schematic::new();
+        add_component(&mut schematic, "AE1");
+        let pad = add_port(&mut schematic, "AE1", "PAR_2", &["2"]);
+
+        schematic.nets.insert(
+            "UWB_ANT1_PAR".to_string(),
+            Net {
+                kind: "Net".to_string(),
+                id: 1,
+                name: "UWB_ANT1_PAR".to_string(),
+                ports: vec![pad],
+                properties: HashMap::new(),
+            },
+        );
+
+        let kicad_net_names = BTreeMap::from([(
+            "UWB_ANT1_PAR".to_string(),
+            "/Antennas/UWB_ANT1_PAR".to_string(),
+        )]);
+        let board = r#"(kicad_pcb
+            (footprint "ACR0301U"
+                (property "Path" "AE1")
+                (pad "2" smd rect (net "UWB_ANT1_PAR"))
+            )
+            (zone (net "UWB_ANT1_PAR") (layer "B.Cu"))
+        )"#;
+
+        let arena = Arena::new();
+        let result =
+            detect_implicit_renames(&schematic, arena.parse(board).unwrap(), &kicad_net_names)
+                .expect("rename detection");
+
+        assert_eq!(
+            result.renames.get("UWB_ANT1_PAR"),
+            Some(&"/Antennas/UWB_ANT1_PAR".to_string())
+        );
+        assert!(result.orphaned_layout_nets.is_empty());
+
+        let (patches, renamed) = crate::moved::compute_net_renames_patches(
+            arena.parse(board).unwrap(),
+            &result
+                .renames
+                .iter()
+                .map(|(a, b)| (a.clone(), b.clone()))
+                .collect(),
+        );
+        assert_eq!(renamed.len(), 2, "the pad and the zone both carry the name");
+        assert_eq!(
+            patches
+                .apply(board)
+                .matches("/Antennas/UWB_ANT1_PAR")
+                .count(),
+            2
+        );
+    }
+
+    /// A board already naming its nets as KiCad does is left alone, rather than renamed back.
+    #[test]
+    fn the_name_kicad_gives_a_net_is_not_renamed_away_again() {
+        let mut schematic = Schematic::new();
+        add_component(&mut schematic, "AE1");
+        let pad = add_port(&mut schematic, "AE1", "PAR_2", &["2"]);
+
+        schematic.nets.insert(
+            "UWB_ANT1_PAR".to_string(),
+            Net {
+                kind: "Net".to_string(),
+                id: 1,
+                name: "UWB_ANT1_PAR".to_string(),
+                ports: vec![pad],
+                properties: HashMap::new(),
+            },
+        );
+
+        let kicad_net_names = BTreeMap::from([(
+            "UWB_ANT1_PAR".to_string(),
+            "/Antennas/UWB_ANT1_PAR".to_string(),
+        )]);
+        let arena = Arena::new();
+        let layout = arena
+            .parse(
+                r#"(kicad_pcb
+            (footprint "ACR0301U"
+                (property "Path" "AE1")
+                (pad "2" smd rect (net "/Antennas/UWB_ANT1_PAR"))
+            )
+            (zone (net "/Antennas/UWB_ANT1_PAR") (layer "B.Cu"))
+        )"#,
+            )
+            .unwrap();
+
+        let result = detect_implicit_renames(&schematic, layout, &kicad_net_names)
+            .expect("rename detection");
+
+        assert!(result.renames.is_empty());
         assert!(result.orphaned_layout_nets.is_empty());
     }
 
@@ -433,7 +549,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert!(result.renames.is_empty());
         assert!(result.orphaned_layout_nets.is_empty());
@@ -473,7 +590,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert_eq!(result.renames.get("NET_OLD"), Some(&"NET_NEW".to_string()));
         assert!(result.orphaned_layout_nets.is_empty());
@@ -514,7 +632,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert_eq!(result.renames.len(), 1);
         assert_eq!(result.renames.get("NET_OLD"), Some(&"NET_NEW".to_string()));
@@ -568,7 +687,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert!(result.renames.is_empty());
         assert!(result.orphaned_layout_nets.contains("NET_A"));
@@ -621,7 +741,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert!(result.renames.is_empty());
     }
@@ -660,7 +781,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert!(result.renames.is_empty());
         assert!(result.orphaned_layout_nets.contains("NET_A"));
@@ -684,7 +806,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         // unconnected- nets should NOT be in orphaned list
         assert!(
@@ -712,7 +835,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         assert!(
             !result
@@ -758,7 +882,8 @@ mod tests {
             )
             .unwrap();
 
-        let result = detect_implicit_renames(&schematic, layout).expect("rename detection");
+        let result = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect("rename detection");
 
         // Should NOT rename unconnected- net to VCC
         assert!(!result.renames.contains_key("unconnected-(C1:1)"));
@@ -784,7 +909,8 @@ mod tests {
 
         let arena = Arena::new();
         let layout = arena.parse(r#"(kicad_pcb (net 1 "NET_OLD"))"#).unwrap();
-        let err = detect_implicit_renames(&schematic, layout).expect_err("expected error");
+        let err = detect_implicit_renames(&schematic, layout, &BTreeMap::new())
+            .expect_err("expected error");
         assert!(
             err.to_string()
                 .contains("missing component owner for netlist port")

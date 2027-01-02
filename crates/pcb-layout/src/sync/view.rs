@@ -82,6 +82,7 @@ pub fn get(schematic: &Schematic, layout_dir: &Path) -> Result<View> {
     let mut view = View::default();
     let mut modules: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
     let symbol_paths = super::kiid::symbol_paths(layout_dir)?;
+    let kicad_net_names = super::net_names::kicad_net_names(layout_dir)?;
 
     for (instance_ref, instance) in &schematic.instances {
         let path = instance_ref.instance_path.join(".");
@@ -181,7 +182,11 @@ pub fn get(schematic: &Schematic, layout_dir: &Path) -> Result<View> {
     }
 
     let nets: BTreeMap<_, _> = schematic.nets.iter().collect();
-    for (net_name, net) in nets {
+    for (netlist_name, net) in nets {
+        // The board names its nets in full, and KiCad reads those names back against the names it
+        // derives from the schematic, so a net the schematic labels locally belongs on the board
+        // under the sheet path KiCad gives it.
+        let net_name = kicad_net_names.get(netlist_name).unwrap_or(netlist_name);
         // (component path, pin name) -> pads
         let mut logical: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
         for port_ref in &net.ports {

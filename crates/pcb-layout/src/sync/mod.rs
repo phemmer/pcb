@@ -21,11 +21,13 @@ mod fragment;
 mod geometry;
 mod hierplace;
 mod kiid;
+pub mod net_names;
 mod nets;
 mod plan;
 mod render;
 mod saved;
 mod shape;
+mod sheets;
 mod view;
 
 use anyhow::{Context, Result};
